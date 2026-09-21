@@ -7,7 +7,8 @@ Options:
   -f, --start-frame <START_FRAME>  Start frame for the recording
   -n, --num-frames <NUM_FRAMES>    Number of frames to record [default: 360]
   -o, --output-file <OUTPUT_FILE>  Output filepath for the savestate [default: new_recording.gci]
-  -n, --name <NAME>                Name to give to the recording (max 31 ASCII characters) [default: new_recording]
+  -m, --name <NAME>                Name to give to the recording (max 31 ASCII characters) [default: new_recording]
+  -p, --human-port <low|high>      Which player you play in Training Mode [default: low]
   -h, --help                       Print help
 ";
 
@@ -62,6 +63,7 @@ fn run() -> Result<(), String> {
     let mut output_file = String::from("new_recording.gci");
     let mut name = String::from("new_recording");
     let mut flags = 0;
+    let mut human = HumanPort::HumanLowPort;
 
     let mut i = 1;
     while i < args.len() {
@@ -72,6 +74,13 @@ fn run() -> Result<(), String> {
             "-o" | "--output-file" => output_file = parse_str(&args, &mut i)?,
             "-m" | "--name" => name = parse_str(&args, &mut i)?,
             "-sw" | "--swap-sheik-zelda" => flags |= tm_replay::replay_flags::SWAP_SHEIK_ZELDA,
+            "-p" | "--human-port" => {
+                human = match parse_str(&args, &mut i)?.as_str() {
+                    "low" => HumanPort::HumanLowPort,
+                    "high" => HumanPort::HumanHighPort,
+                    other => return Err(format!("Error: --human-port is low or high, not '{}'", other)),
+                };
+            }
             "-h" | "--help" => {
                 print!("{}", USAGE);
                 return Ok(());
@@ -95,7 +104,7 @@ fn run() -> Result<(), String> {
         Err(e) => return Err(format!("Error: failed to parse slp file: {}", e).into()),
     };
 
-    match construct_tm_replay_from_slp(&game, HumanPort::HumanLowPort, start_frame, num_frames, &name, flags) {
+    match construct_tm_replay_from_slp(&game, human, start_frame, num_frames, &name, flags) {
         Ok(savestate) => {
             std::fs::write(&output_file, &savestate)
                 .map_err(|e| format!("Could not write output file '{}': {}", &output_file, e))?;
