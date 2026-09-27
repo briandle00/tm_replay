@@ -9,6 +9,9 @@ Options:
   -o, --output-file <OUTPUT_FILE>  Output filepath for the savestate [default: new_recording.gci]
   -m, --name <NAME>                Name to give to the recording (max 31 ASCII characters) [default: new_recording]
   -p, --human-port <low|high>      Which player you play in Training Mode [default: low]
+  -c, --cpu-slot-slp <SLP_FILE>    Another replay of the same position: its CPU inputs fill the
+                                   next CPU recording slot (up to 5), and the CPU plays a random
+                                   slot each time the savestate loads
   -h, --help                       Print help
 ";
 
@@ -64,11 +67,13 @@ fn run() -> Result<(), String> {
     let mut name = String::from("new_recording");
     let mut flags = 0;
     let mut human = HumanPort::HumanLowPort;
+    let mut cpu_slot_files: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "-s" | "--slp-file" => file = Some(parse_str(&args, &mut i)?),
+            "-c" | "--cpu-slot-slp" => cpu_slot_files.push(parse_str(&args, &mut i)?),
             "-f" | "--start-frame" => start_frame = Some(parse_num(&args, &mut i)?),
             "-n" | "--num-frames" => num_frames = parse_num(&args, &mut i)?,
             "-o" | "--output-file" => output_file = parse_str(&args, &mut i)?,
@@ -104,7 +109,18 @@ fn run() -> Result<(), String> {
         Err(e) => return Err(format!("Error: failed to parse slp file: {}", e).into()),
     };
 
-    match construct_tm_replay_from_slp(&game, human, start_frame, num_frames, &name, flags) {
+    if cpu_slot_files.len() > 5 {
+        return Err("Error: at most 5 --cpu-slot-slp files (6 CPU slots)".into());
+    }
+    let mut extra = Vec::with_capacity(cpu_slot_files.len());
+    for f in &cpu_slot_files {
+        match slp_parser::read_game(std::path::Path::new(f)) {
+            Ok(g) => extra.push(g),
+            Err(e) => return Err(format!("Error: failed to parse slp file '{}': {}", f, e)),
+        }
+    }
+
+    match construct_tm_replay_from_slp_slots(&game, &extra, human, start_frame, num_frames, &name, flags) {
         Ok(savestate) => {
             std::fs::write(&output_file, &savestate)
                 .map_err(|e| format!("Could not write output file '{}': {}", &output_file, e))?;

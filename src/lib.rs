@@ -1680,7 +1680,25 @@ pub mod replay_flags {
 /// - If either character is in a special action state (will be supported in the future)
 /// - If Zelda is on cpu. This is due to a bug in Unclepunch.
 pub fn construct_tm_replay_from_slp(
-    game: &slp_parser::Game, 
+    game: &slp_parser::Game,
+    human: HumanPort,
+    frame: usize,
+    duration: usize,
+    name: &str,
+    flags: ReplayFlags,
+) -> Result<Vec<u8>, ReplayCreationError> {
+    construct_tm_replay_from_slp_slots(game, &[], human, frame, duration, name, flags)
+}
+
+/// As `construct_tm_replay_from_slp`, with up to five more CPU recording
+/// slots: the CPU's inputs over the same frames from each of `extra_cpu`,
+/// replays that share `game`'s frames up to the export frame and part from it
+/// after (other runs from the same position). With any, the CPU plays a
+/// random slot each time the savestate loads, so a drill meets each of those
+/// options rather than one.
+pub fn construct_tm_replay_from_slp_slots(
+    game: &slp_parser::Game,
+    extra_cpu: &[slp_parser::Game],
     human: HumanPort,
     frame: usize,
     duration: usize,
@@ -2215,6 +2233,27 @@ pub fn construct_tm_replay_from_slp(
         frame+1..frame+duration
     };
 
+    // the other runs' CPU inputs over the same frames, as far as each goes
+    let cpu_is_low = matches!(human, HumanPort::HumanHighPort);
+    let mut extra_inputs: Vec<Vec<Input>> = Vec::new();
+    for other in extra_cpu.iter().take(5) {
+        let (lo, hi) = match other.info.low_high_ports() {
+            Some(p) => p,
+            None => return Err(ReplayCreationError::NotTwoPlayerGame),
+        };
+        let frames = other.frames[if cpu_is_low { lo } else { hi }].as_ref().unwrap();
+        let end = inputs_range.end.min(frames.len());
+        if inputs_range.start >= end { continue; }
+        extra_inputs.push(inputs_over_frames(&frames[inputs_range.start..end], inputs_range.start));
+    }
+    let cpu_slot = if extra_inputs.is_empty() { RecordingSlot::Slot1 } else { RecordingSlot::Random };
+    let main_cpu_inputs = inputs_over_frames(&cpu_frames[inputs_range.clone()], inputs_range.start);
+    let mut cpu_slots: [Option<&[Input]>; 6] = [None; 6];
+    cpu_slots[0] = Some(&main_cpu_inputs);
+    for (k, inputs) in extra_inputs.iter().enumerate() {
+        cpu_slots[k + 1] = Some(inputs);
+    }
+
     construct_tm_replay(
         &RecordingState {
             stage: info.stage,
@@ -2231,7 +2270,7 @@ pub fn construct_tm_replay_from_slp(
                 hmn_mode: HmnRecordingMode::Playback,
                 hmn_slot: RecordingSlot::Slot1,
                 cpu_mode: CpuRecordingMode::Playback,
-                cpu_slot: RecordingSlot::Slot1,
+                cpu_slot,
                 ..Default::default()
             },
 
@@ -2246,10 +2285,7 @@ pub fn construct_tm_replay_from_slp(
                 Some(&inputs_over_frames(&hmn_frames[inputs_range.clone()], inputs_range.start)),
                 None, None, None, None, None
             ],
-            cpu_slots: [
-                Some(&inputs_over_frames(&cpu_frames[inputs_range.clone()], inputs_range.start)),
-                None, None, None, None, None
-            ],
+            cpu_slots,
         },
         flags
     )
