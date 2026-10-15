@@ -1188,6 +1188,13 @@ pub fn construct_tm_replay_from_replay_buffer(
     // fill out last block
     bytes.resize(0x1EB0 + 400 + BLOCK_SIZE*full_blocks, 0u8);
 
+    // the directory entry's block count: the header's own says 4, which is
+    // only right while the recording fits in 4 blocks. A longer one (more
+    // CPU slots, a longer recording) with the count left at 4 is a size
+    // mismatch to Dolphin, which leaves the file off the card.
+    let block_count = (bytes.len() - 0x40) / BLOCK_SIZE;
+    bytes[0x38..0x3A].copy_from_slice(&(block_count as u16).to_be_bytes());
+
     encode_block(&mut bytes[0x1EB0..0x1EB0+400]);
 
     for i in 0..full_blocks {
