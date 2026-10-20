@@ -1705,6 +1705,34 @@ pub fn construct_tm_replay_from_slp_slots(
     name: &str,
     flags: ReplayFlags,
 ) -> Result<Vec<u8>, ReplayCreationError> {
+    construct_tm_replay_from_slp_lines(game, extra_cpu, None, human, frame, duration, name, flags)
+        .map(|out| out.savestate)
+}
+
+/// What `construct_tm_replay_from_slp_lines` made: the savestate file, the
+/// frame it was exported on (the replay's frame number, after the search back
+/// for a frame that can be saved), and the CPU slot (1-6) the line's CPU
+/// inputs went in, if a line was given and there was room.
+pub struct SlotsOut {
+    pub savestate: Vec<u8>,
+    pub export_frame: i32,
+    pub line_cpu_slot: Option<u8>,
+}
+
+/// As `construct_tm_replay_from_slp_slots`, and `line`: another run of the
+/// position whose human inputs fill HMN slot 2 and whose CPU inputs fill the
+/// next CPU slot after `extra_cpu`'s, so both sides of that run play back
+/// together (zekku: Phillip's line, a Trial's D-Up).
+pub fn construct_tm_replay_from_slp_lines(
+    game: &slp_parser::Game,
+    extra_cpu: &[slp_parser::Game],
+    line: Option<&slp_parser::Game>,
+    human: HumanPort,
+    frame: usize,
+    duration: usize,
+    name: &str,
+    flags: ReplayFlags,
+) -> Result<SlotsOut, ReplayCreationError> {
     let major = game.info.version_major;
     let minor = game.info.version_minor;
     if major < MIN_VERSION_MAJOR || (major == MIN_VERSION_MAJOR && minor < MIN_VERSION_MINOR) {
@@ -2247,12 +2275,36 @@ pub fn construct_tm_replay_from_slp_slots(
         extra_inputs.push(inputs_over_frames(&frames[inputs_range.start..end], inputs_range.start));
     }
     let cpu_slot = if extra_inputs.is_empty() { RecordingSlot::Slot1 } else { RecordingSlot::Random };
+    // the line: its human's inputs and its CPU's, over the same frames
+    let mut line_hmn_inputs: Option<Vec<Input>> = None;
+    let mut line_cpu_slot: Option<u8> = None;
+    if let Some(other) = line {
+        let (lo, hi) = match other.info.low_high_ports() {
+            Some(p) => p,
+            None => return Err(ReplayCreationError::NotTwoPlayerGame),
+        };
+        let cpu_f = other.frames[if cpu_is_low { lo } else { hi }].as_ref().unwrap();
+        let hmn_f = other.frames[if cpu_is_low { hi } else { lo }].as_ref().unwrap();
+        let end = inputs_range.end.min(cpu_f.len()).min(hmn_f.len());
+        if inputs_range.start < end && extra_inputs.len() < 5 {
+            line_hmn_inputs = Some(inputs_over_frames(&hmn_f[inputs_range.start..end], inputs_range.start));
+            extra_inputs.push(inputs_over_frames(&cpu_f[inputs_range.start..end], inputs_range.start));
+            line_cpu_slot = Some(extra_inputs.len() as u8 + 1);
+        }
+    }
     let main_cpu_inputs = inputs_over_frames(&cpu_frames[inputs_range.clone()], inputs_range.start);
     let mut cpu_slots: [Option<&[Input]>; 6] = [None; 6];
     cpu_slots[0] = Some(&main_cpu_inputs);
     for (k, inputs) in extra_inputs.iter().enumerate() {
         cpu_slots[k + 1] = Some(inputs);
     }
+    let main_hmn_inputs = inputs_over_frames(&hmn_frames[inputs_range.clone()], inputs_range.start);
+    let mut hmn_slots: [Option<&[Input]>; 6] = [None; 6];
+    hmn_slots[0] = Some(&main_hmn_inputs);
+    if let Some(ref l) = line_hmn_inputs {
+        hmn_slots[1] = Some(l);
+    }
+    let export_frame = (frame as i32) - 123;
 
     construct_tm_replay(
         &RecordingState {
@@ -2281,14 +2333,11 @@ pub fn construct_tm_replay_from_slp_slots(
             cpu_follower_state,
         },
         &InputRecordings {
-            hmn_slots: [
-                Some(&inputs_over_frames(&hmn_frames[inputs_range.clone()], inputs_range.start)),
-                None, None, None, None, None
-            ],
+            hmn_slots,
             cpu_slots,
         },
         flags
-    )
+    ).map(|savestate| SlotsOut { savestate, export_frame, line_cpu_slot })
 }
 
 pub struct ReadReplayData {
