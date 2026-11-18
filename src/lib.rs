@@ -771,6 +771,43 @@ impl Input {
     }
 }
 
+/// A replay's processed stick axis as a recording's byte. The game makes the
+/// value as byte / 80 and the lab plays the byte back the same way, so the byte
+/// is the nearest whole number: truncating would take any value that lands a
+/// hair under its byte once multiplied down to the byte below.
+pub fn stick_byte(value: f32) -> i8 {
+    (value * 80.0).round() as i8
+}
+
+/// A replay's processed trigger as a recording's byte: the game's value is
+/// byte / 140 (the lab plays it back the same way), and 103 / 140 * 140 is a
+/// hair under 103, so truncating made it 102.
+pub fn trigger_byte(value: f32) -> u8 {
+    (value * 140.0).round() as u8
+}
+
+#[cfg(test)]
+mod input_byte_tests {
+    use super::*;
+
+    #[test]
+    fn every_trigger_byte_comes_back() {
+        for b in 0..=140u8 {
+            assert_eq!(trigger_byte(b as f32 / 140.0), b, "trigger byte {}", b);
+        }
+        // the shield amount Z gives, and a digital press
+        assert_eq!(trigger_byte(0.35), 49);
+        assert_eq!(trigger_byte(1.0), 140);
+    }
+
+    #[test]
+    fn every_stick_byte_comes_back() {
+        for b in -80..=80i8 {
+            assert_eq!(stick_byte(b as f32 / 80.0), b, "stick byte {}", b);
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct InputRecordings<'a> {
     /// Each slot is truncated to 3600 frames.
@@ -1852,11 +1889,11 @@ pub fn construct_tm_replay_from_slp_lines(
             .map(|f| {
                 Input {
                     button_flags: translate_buttons_from_slp(f.buttons_mask),
-                    stick_x: (f.left_stick_coords.x * 80.0) as i8,
-                    stick_y: (f.left_stick_coords.y * 80.0) as i8,
-                    cstick_x: (f.right_stick_coords.x * 80.0) as i8,
-                    cstick_y: (f.right_stick_coords.y * 80.0) as i8,
-                    trigger: (f.analog_trigger_value * 140.0) as u8,
+                    stick_x: stick_byte(f.left_stick_coords.x),
+                    stick_y: stick_byte(f.left_stick_coords.y),
+                    cstick_x: stick_byte(f.right_stick_coords.x),
+                    cstick_y: stick_byte(f.right_stick_coords.y),
+                    trigger: trigger_byte(f.analog_trigger_value),
                 }
             }).collect();
         
