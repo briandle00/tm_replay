@@ -1846,10 +1846,43 @@ pub fn construct_tm_replay_from_slp_lines(
         true
     }
 
-    while frames.iter().any(|f| !good_frame(&f[frame])) {
-        if frame == 0 { return Err(ReplayCreationError::NoGoodExportFrame); }
-        frame -= 1;
-        duration += 1;
+    // A special (any action past the common ones) that hits the other
+    // fighter after the export frame: the export carries no hitbox, so the
+    // hit would be lost. Export the frame before the special began instead,
+    // so the game plays it from its inputs and makes the hitbox itself, the
+    // way the attack table does for normal attacks. A special begun longer
+    // ago than this is left as it is.
+    const SPECIAL_START: u16 = 341;
+    const MAX_SPECIAL_STEP: usize = 60;
+    fn special_entry(frames: &[&Box<[slp_parser::Frame]>], frame: usize) -> Option<usize> {
+        let mut to = None;
+        for i in 0..2 {
+            let f = &frames[i][frame];
+            if f.state_num < SPECIAL_START { continue }
+            let same = |a: &slp_parser::Frame, b: &slp_parser::Frame| a.state_num == b.state_num && a.anim_frame < b.anim_frame;
+            let mut begun = frame;
+            while begun > 0 && same(&frames[i][begun - 1], &frames[i][begun]) { begun -= 1 }
+            let mut end = frame;
+            while end + 1 < frames[i].len() && same(&frames[i][end], &frames[i][end + 1]) { end += 1 }
+            let o = &frames[1 - i];
+            let hits = (frame + 1..=end.min(o.len() - 1)).any(|k| o[k].percent > o[k - 1].percent);
+            if hits && begun > 0 && frame - begun < MAX_SPECIAL_STEP {
+                to = Some(to.map_or(begun - 1, |t: usize| t.min(begun - 1)));
+            }
+        }
+        to
+    }
+
+    loop {
+        while frames.iter().any(|f| !good_frame(&f[frame])) {
+            if frame == 0 { return Err(ReplayCreationError::NoGoodExportFrame); }
+            frame -= 1;
+            duration += 1;
+        }
+        match special_entry(&frames, frame) {
+            Some(to) => { duration += frame - to; frame = to; }
+            None => break,
+        }
     }
 
     // We need to search forwards for entry
