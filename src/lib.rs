@@ -1723,6 +1723,68 @@ pub mod replay_flags {
 /// - If name is not ASCII
 /// - If either character is in a special action state (will be supported in the future)
 /// - If Zelda is on cpu. This is due to a bug in Unclepunch.
+/// slp_parser's `compute_staled_moves` for one opponent, where a hit also
+/// counts when the attack instance it came from is one of `own_items` (sorted):
+/// a projectile hits with the instance of the attack that made it, and by then
+/// the fighter's own instance has usually moved on to another action.
+fn staled_moves(
+    frames: &[slp_parser::Frame],
+    opponent_frames: &[slp_parser::Frame],
+    own_items: &[u16],
+) -> [slp_parser::StaleMove; 10] {
+    use slp_parser::{ActionState, AttackKind, StaleMove, StandardActionState as Sas};
+    assert_eq!(frames.len(), opponent_frames.len());
+    let mut stale_count = 0;
+    let mut stale_moves = [StaleMove::NULL; 10];
+
+    let mut i = frames.len();
+    let mut prev_hit_by_id = u16::MAX;
+    loop {
+        if i == 0 { break }
+        i -= 1;
+
+        if let ActionState::Standard(Sas::Rebirth) = frames[i].state {
+            break;
+        }
+
+        let cur_id = frames[i].instance_id;
+        let hit_by_id = opponent_frames[i].last_hit_by_instance_id;
+
+        // prevent last move from staling again on opponent death
+        if hit_by_id == 0 {
+            prev_hit_by_id = 0;
+        }
+
+        let own = cur_id == hit_by_id || own_items.binary_search(&hit_by_id).is_ok();
+        if own && hit_by_id != prev_hit_by_id {
+            let attack = frames[i].last_hitting_attack_id;
+            if attack == AttackKind::Null { break; } // end on death
+
+            // id 1 does not stale
+            if attack != AttackKind::None {
+                stale_moves[stale_count] = StaleMove { attack, instance_id: hit_by_id };
+                stale_count += 1;
+                if stale_count == 10 { break; }
+                prev_hit_by_id = hit_by_id;
+            }
+        }
+
+        // for whatever reason, grabbing alters opponent's last_hit_by_hit_by_id,
+        // so we need to remove that.
+        if matches!(opponent_frames[i].state, ActionState::Standard(Sas::CapturePulledHi | Sas::CapturePulledLw))
+            && stale_count != 0
+            && stale_moves[stale_count-1].instance_id == hit_by_id
+        {
+            stale_count -= 1;
+        }
+    }
+
+    // reverse order, since we iterated backwards
+    stale_moves[..stale_count].reverse();
+
+    stale_moves
+}
+
 pub fn construct_tm_replay_from_slp(
     game: &slp_parser::Game,
     human: HumanPort,
@@ -1946,6 +2008,7 @@ pub fn construct_tm_replay_from_slp_lines(
         frames: &[slp_parser::Frame],
         opponent_frames: &[slp_parser::Frame],
         frame_idx: usize,
+        own_items: &[u16],
     ) -> CharacterState {
         let frame = &frames[frame_idx];
         let prev_frame = if frame_idx != 0 { Some(&frames[frame_idx - 1]) } else { None };
@@ -2141,9 +2204,10 @@ pub fn construct_tm_replay_from_slp_lines(
         };
         
         // TODO pass in followers
-        let stale_moves = slp_parser::compute_staled_moves(
+        let stale_moves = staled_moves(
             &frames[..=frame_idx],
-            &[&opponent_frames[..=frame_idx]],
+            &opponent_frames[..=frame_idx],
+            own_items,
         );
 
         let mut offscreen_damage_timer = 0;
@@ -2300,12 +2364,28 @@ pub fn construct_tm_replay_from_slp_lines(
         }
     }
 
-    let low_state = state(low_starting_character, low_port_frames, high_port_frames, frame);
-    let high_state = state(high_starting_character, high_port_frames, low_port_frames, frame);
+    // The attack instances of the items each port's fighter made up to the
+    // export frame: a projectile carries the instance of the attack that made
+    // it, so a hit by it counts toward that fighter's stale moves.
+    let item_instances = |port: usize| -> Vec<u16> {
+        let end = (frame + 1).min(game.item_idx.len().saturating_sub(1));
+        let mut v: Vec<u16> = game.items[..game.item_idx[end] as usize].iter()
+            .filter(|it| it.owner >= 0 && it.owner as usize == port && it.instance_id != 0)
+            .map(|it| it.instance_id)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let low_items = item_instances(low_port);
+    let high_items = item_instances(high_port);
+
+    let low_state = state(low_starting_character, low_port_frames, high_port_frames, frame, &low_items);
+    let high_state = state(high_starting_character, high_port_frames, low_port_frames, frame, &high_items);
     let low_follower_state = low_follower_frames
-        .map(|f| state(low_starting_character, f, high_port_frames, frame));
+        .map(|f| state(low_starting_character, f, high_port_frames, frame, &low_items));
     let high_follower_state = high_follower_frames
-        .map(|f| state(high_starting_character, f, low_port_frames, frame));
+        .map(|f| state(high_starting_character, f, low_port_frames, frame, &high_items));
 
     let hmn_frames;
     let hmn_state;
