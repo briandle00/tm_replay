@@ -299,6 +299,12 @@ pub struct CharacterState {
     pub intang_ledge: u32,
     pub intang_respawn: u32,
 
+    /// The shield's health (60 full), as the replay has it.
+    pub shield_health: f32,
+    /// The hurtbox state the game had (0 vulnerable, 1 invulnerable, 2 intangible): what the action's script
+    /// set (a tech's, a roll's, an air dodge's) is kept when the ledge and respawn timers do not make it.
+    pub hurt_state: u32,
+
     /// Generic character state variables, used for special actions.
     ///
     /// ## 4..8
@@ -698,6 +704,8 @@ impl Default for CharacterState {
             smash_attack: SmashAttack::NONE,
             intang_ledge: 0,
             intang_respawn: 0,
+            shield_health: 60.0,
+            hurt_state: 0,
         }
     }
 }
@@ -1591,8 +1599,17 @@ pub fn construct_tm_replay(
         };
         
         ft_state[hurt_offset..][4..][..4].copy_from_slice(&kind.to_be_bytes());
+        // the action script's own (kind_script, 0x1988): a tech in place's or a roll's intangibility set on its
+        // first frames is not set again when the save state enters the action part way, so a hit the game had
+        // pass through landed (seen 2026-12-24: a tech in place hit 2 frames early, 15%)
+        let script = if st.hurt_state != kind { st.hurt_state } else { 0 };
+        ft_state[hurt_offset..][0..][..4].copy_from_slice(&script.to_be_bytes());
         ft_state[hurt_offset..][8..][..4].copy_from_slice(&st.intang_ledge.to_be_bytes());
         ft_state[hurt_offset..][12..][..4].copy_from_slice(&st.intang_respawn.to_be_bytes());
+
+        // struct shield (right after hurt): its health, which the save state otherwise had full (60) where the
+        // replay had it worn (58.46), so a shield held later was bigger than the game's
+        ft_state[hurt_offset..][16..][..4].copy_from_slice(&st.shield_health.to_be_bytes());
         
         // callbacks (struct cb) ------------------------------
 
@@ -2358,6 +2375,8 @@ pub fn construct_tm_replay_from_slp_lines(
             smash_attack,
             intang_ledge,
             intang_respawn,
+            shield_health: frame.shield_size,
+            hurt_state: frame.vuln_state as u32,
 
             // state_blend, x_rotn_rot, anim_velocity
             ..Default::default()
