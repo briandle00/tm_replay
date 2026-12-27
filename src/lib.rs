@@ -1723,6 +1723,45 @@ pub type ReplayFlags = u64;
 pub mod replay_flags {
     use super::ReplayFlags;
     pub const SWAP_SHEIK_ZELDA: ReplayFlags = 1 << 0;
+    /// You play as soon as the recording opens (recording_menu).
+    pub const PLAY: ReplayFlags = 1 << 1;
+}
+
+/// The Lab's Recording menu as the file sets it: both sides play back, or with
+/// replay_flags::PLAY the human is yours, the CPU plays its recording, and the
+/// savestate loads again when the recording ends.
+fn recording_menu(cpu_slot: RecordingSlot, flags: ReplayFlags) -> RecordingMenuSettings {
+    let play = flags & replay_flags::PLAY != 0;
+    RecordingMenuSettings {
+        hmn_mode: if play { HmnRecordingMode::Off } else { HmnRecordingMode::Playback },
+        hmn_slot: RecordingSlot::Slot1,
+        cpu_mode: CpuRecordingMode::Playback,
+        cpu_slot,
+        loop_inputs: false,
+        auto_restore: play,
+    }
+}
+
+#[cfg(test)]
+mod recording_menu_tests {
+    use super::*;
+
+    fn bytes(flags: ReplayFlags) -> [u8; 6] {
+        let m = recording_menu(RecordingSlot::Slot1, flags);
+        [m.hmn_mode as u8, m.hmn_slot as u8, m.cpu_mode as u8, m.cpu_slot as u8,
+         m.loop_inputs as u8, m.auto_restore as u8]
+    }
+
+    #[test]
+    fn both_sides_play_back_unless_asked() {
+        assert_eq!(bytes(0), [2, 1, 3, 1, 0, 0]);
+        assert_eq!(bytes(replay_flags::SWAP_SHEIK_ZELDA), [2, 1, 3, 1, 0, 0]);
+    }
+
+    #[test]
+    fn you_play_and_it_starts_over() {
+        assert_eq!(bytes(replay_flags::PLAY), [0, 1, 3, 1, 0, 1]);
+    }
 }
 
 
@@ -2494,13 +2533,7 @@ pub fn construct_tm_replay_from_slp_lines(
                 second: time.second,
             },
             filename,
-            menu_settings: RecordingMenuSettings {
-                hmn_mode: HmnRecordingMode::Playback,
-                hmn_slot: RecordingSlot::Slot1,
-                cpu_mode: CpuRecordingMode::Playback,
-                cpu_slot,
-                ..Default::default()
-            },
+            menu_settings: recording_menu(cpu_slot, flags),
 
             start_frame: (frame as i32) - 123, // start at - 123
             hmn_state,

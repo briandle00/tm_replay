@@ -15,6 +15,9 @@ Options:
   -l, --line-slp <SLP_FILE>        Another run of the same position played by both sides: its
                                    human inputs fill HMN slot 2 and its CPU inputs the next CPU
                                    slot; prints \"line cpu slot: N\"
+  -y, --play                       You play as soon as it opens: the CPU plays its recording and the
+                                   savestate loads again when that ends (HMN Mode Off, Auto
+                                   Restore On); without it both sides play back
   -h, --help                       Print help
 
 Prints \"export frame: N\" (the replay frame the savestate is on) once it is made.
@@ -85,7 +88,14 @@ fn run() -> Result<(), String> {
             "-n" | "--num-frames" => num_frames = parse_num(&args, &mut i)?,
             "-o" | "--output-file" => output_file = parse_str(&args, &mut i)?,
             "-m" | "--name" => name = parse_str(&args, &mut i)?,
-            "-sw" | "--swap-sheik-zelda" => flags |= tm_replay::replay_flags::SWAP_SHEIK_ZELDA,
+            "-sw" | "--swap-sheik-zelda" => {
+                flags |= tm_replay::replay_flags::SWAP_SHEIK_ZELDA;
+                i += 1;
+            }
+            "-y" | "--play" => {
+                flags |= tm_replay::replay_flags::PLAY;
+                i += 1;
+            }
             "-p" | "--human-port" => {
                 human = match parse_str(&args, &mut i)?.as_str() {
                     "low" => HumanPort::HumanLowPort,
