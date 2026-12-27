@@ -1765,6 +1765,123 @@ mod recording_menu_tests {
 }
 
 
+/// A fighter's stale moves on the last of `frames`, oldest first: every hit it
+/// landed since it last came back, on the opponent and on its follower
+/// (Melee keeps one queue a player, so Nana's hits are Popo's too).
+///
+/// A hit is the player's when the instance that hit (`last_hit_by_instance_id`)
+/// was at some time its own, its follower's, or one of its items' (sorted). Its
+/// instance of the hit's own frame is not enough: hit back in a trade it is in
+/// another action by then, and a projectile hits long after the action that
+/// made it.
+fn staled_moves(
+    frames: &[slp_parser::Frame],
+    follower: Option<&[slp_parser::Frame]>,
+    opponents: &[&[slp_parser::Frame]],
+    own_items: &[u16],
+) -> [slp_parser::StaleMove; 10] {
+    use slp_parser::{ActionState, AttackKind, StaleMove, StandardActionState};
+
+    let back = frames.iter()
+        .rposition(|f| matches!(f.state, ActionState::Standard(StandardActionState::Rebirth)))
+        .map_or(0, |i| i + 1);
+    let instances = |frames: &[slp_parser::Frame]| {
+        frames.get(back..).unwrap_or(&[]).iter().map(|f| f.instance_id)
+            .collect::<std::collections::HashSet<u16>>()
+    };
+    let own = instances(frames);
+    let own_follower = follower.map(instances).unwrap_or_default();
+
+    let mut moves: Vec<StaleMove> = Vec::new();
+    for i in back.max(1)..frames.len() {
+        for opponent_frames in opponents {
+            let (Some(before), Some(now)) = (opponent_frames.get(i - 1), opponent_frames.get(i)) else { continue };
+            let id = now.last_hit_by_instance_id;
+            // (told by its damage: a grab changes the instance too and is no hit, and a hit's
+            // attack may come with its damage, a frame or more after the instance)
+            if id == 0 || now.percent <= before.percent {
+                continue;
+            }
+
+            let attack = if own.contains(&id) || own_items.binary_search(&id).is_ok() {
+                frames[i].last_hitting_attack_id
+            } else if own_follower.contains(&id) {
+                follower.and_then(|f| f.get(i)).map_or(AttackKind::Null, |f| f.last_hitting_attack_id)
+            } else {
+                continue;
+            };
+            // id 1 does not stale; one move that hits both of a pair is one
+            if attack == AttackKind::None || attack == AttackKind::Null
+                || moves.iter().rev().take(10).any(|m| m.instance_id == id && m.attack == attack) {
+                continue;
+            }
+            moves.push(StaleMove { attack, instance_id: id });
+        }
+    }
+
+    let mut stale_moves = [StaleMove::NULL; 10];
+    let last = &moves[moves.len().saturating_sub(10)..];
+    stale_moves[..last.len()].copy_from_slice(last);
+    stale_moves
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::*;
+    use slp_parser::{AttackKind, Frame};
+
+    fn fighter(own: &[u16], attack: AttackKind) -> Vec<Frame> {
+        own.iter().map(|i| Frame { instance_id: *i, last_hitting_attack_id: attack, ..Frame::NULL }).collect()
+    }
+    fn victim(hit_by: &[u16]) -> Vec<Frame> {
+        // (a new instance is a hit of 1%)
+        let (mut percent, mut last) = (0.0, 0);
+        hit_by.iter().map(|i| {
+            if *i != last { percent += 1.0; last = *i; }
+            Frame { last_hit_by_instance_id: *i, percent, ..Frame::NULL }
+        }).collect()
+    }
+    fn ids(moves: [slp_parser::StaleMove; 10]) -> Vec<u16> {
+        moves.iter().map(|m| m.instance_id).take_while(|i| *i != 0).collect()
+    }
+
+    #[test]
+    fn a_hit_traded_counts() {
+        // hit on the frame its own hit lands: it is in another action (9) by then
+        let (a, v) = (fighter(&[3, 3, 9, 9], AttackKind::NAir), victim(&[0, 0, 3, 3]));
+        assert_eq!(ids(staled_moves(&a, None, &[&v], &[])), [3]);
+    }
+
+    #[test]
+    fn nanas_hits_and_hits_on_nana_count_once_each() {
+        let (popo, nana) = (fighter(&[3, 4, 5, 6], AttackKind::NAir), fighter(&[13, 14, 15, 16], AttackKind::BAir));
+        let v = victim(&[0, 14, 14, 5]);
+        let got = staled_moves(&popo, Some(&nana), &[&v], &[]);
+        assert_eq!(ids(got), [14, 5]);
+        assert_eq!(got[0].attack, AttackKind::BAir);
+        // one move that hits both of a pair is one move
+        let (v, w) = (victim(&[0, 4, 4, 4]), victim(&[0, 0, 4, 6]));
+        assert_eq!(ids(staled_moves(&popo, None, &[&v, &w], &[])), [4, 6]);
+    }
+
+    #[test]
+    fn a_grab_is_no_hit() {
+        let a = fighter(&[3, 3, 3], AttackKind::NAir);
+        let mut v = victim(&[0, 3, 3]);
+        for f in v.iter_mut() { f.percent = 0.0; }
+        assert_eq!(ids(staled_moves(&a, None, &[&v], &[])), Vec::<u16>::new());
+        v[2].percent = 5.0;
+        assert_eq!(ids(staled_moves(&a, None, &[&v], &[])), [3]);
+    }
+
+    #[test]
+    fn somebody_elses_hit_does_not() {
+        let (a, v) = (fighter(&[3, 3], AttackKind::NAir), victim(&[0, 77]));
+        assert_eq!(ids(staled_moves(&a, None, &[&v], &[])), Vec::<u16>::new());
+        assert_eq!(ids(staled_moves(&a, None, &[&v], &[77])), [77]);
+    }
+}
+
 /// Construct TM replay from slp file.
 ///
 /// Returns GCI file bytes.
@@ -1779,68 +1896,6 @@ mod recording_menu_tests {
 /// - If name is not ASCII
 /// - If either character is in a special action state (will be supported in the future)
 /// - If Zelda is on cpu. This is due to a bug in Unclepunch.
-/// slp_parser's `compute_staled_moves` for one opponent, where a hit also
-/// counts when the attack instance it came from is one of `own_items` (sorted):
-/// a projectile hits with the instance of the attack that made it, and by then
-/// the fighter's own instance has usually moved on to another action.
-fn staled_moves(
-    frames: &[slp_parser::Frame],
-    opponent_frames: &[slp_parser::Frame],
-    own_items: &[u16],
-) -> [slp_parser::StaleMove; 10] {
-    use slp_parser::{ActionState, AttackKind, StaleMove, StandardActionState as Sas};
-    assert_eq!(frames.len(), opponent_frames.len());
-    let mut stale_count = 0;
-    let mut stale_moves = [StaleMove::NULL; 10];
-
-    let mut i = frames.len();
-    let mut prev_hit_by_id = u16::MAX;
-    loop {
-        if i == 0 { break }
-        i -= 1;
-
-        if let ActionState::Standard(Sas::Rebirth) = frames[i].state {
-            break;
-        }
-
-        let cur_id = frames[i].instance_id;
-        let hit_by_id = opponent_frames[i].last_hit_by_instance_id;
-
-        // prevent last move from staling again on opponent death
-        if hit_by_id == 0 {
-            prev_hit_by_id = 0;
-        }
-
-        let own = cur_id == hit_by_id || own_items.binary_search(&hit_by_id).is_ok();
-        if own && hit_by_id != prev_hit_by_id {
-            let attack = frames[i].last_hitting_attack_id;
-            if attack == AttackKind::Null { break; } // end on death
-
-            // id 1 does not stale
-            if attack != AttackKind::None {
-                stale_moves[stale_count] = StaleMove { attack, instance_id: hit_by_id };
-                stale_count += 1;
-                if stale_count == 10 { break; }
-                prev_hit_by_id = hit_by_id;
-            }
-        }
-
-        // for whatever reason, grabbing alters opponent's last_hit_by_hit_by_id,
-        // so we need to remove that.
-        if matches!(opponent_frames[i].state, ActionState::Standard(Sas::CapturePulledHi | Sas::CapturePulledLw))
-            && stale_count != 0
-            && stale_moves[stale_count-1].instance_id == hit_by_id
-        {
-            stale_count -= 1;
-        }
-    }
-
-    // reverse order, since we iterated backwards
-    stale_moves[..stale_count].reverse();
-
-    stale_moves
-}
-
 pub fn construct_tm_replay_from_slp(
     game: &slp_parser::Game,
     human: HumanPort,
@@ -2065,6 +2120,8 @@ pub fn construct_tm_replay_from_slp_lines(
         opponent_frames: &[slp_parser::Frame],
         frame_idx: usize,
         own_items: &[u16],
+        follower: Option<&Box<[slp_parser::Frame]>>,
+        opponent_follower: Option<&Box<[slp_parser::Frame]>>,
     ) -> CharacterState {
         let frame = &frames[frame_idx];
         let prev_frame = if frame_idx != 0 { Some(&frames[frame_idx - 1]) } else { None };
@@ -2259,28 +2316,46 @@ pub fn construct_tm_replay_from_slp_lines(
             _ => -1 
         };
         
-        // TODO pass in followers
+        let up_to = |f: &'_ Box<[slp_parser::Frame]>| f.len().min(frame_idx + 1);
+        let mut opponents = vec![&opponent_frames[..=frame_idx]];
+        if let Some(f) = opponent_follower { opponents.push(&f[..up_to(f)]); }
         let stale_moves = staled_moves(
             &frames[..=frame_idx],
-            &opponent_frames[..=frame_idx],
+            follower.map(|f| &f[..up_to(f)]),
+            &opponents,
             own_items,
         );
 
         let mut offscreen_damage_timer = 0;
-        let mut i = frame_idx;
+        let mut offscreen = frame_idx;
         loop {
-            if frames[i].state_flags[4] & 0x80 == 0 { break; }
-            if i == 0 { break; }
-            i -= 1;
+            if frames[offscreen].state_flags[4] & 0x80 == 0 { break; }
+            if offscreen == 0 { break; }
+            offscreen -= 1;
             offscreen_damage_timer += 1;
             if offscreen_damage_timer == 60 { offscreen_damage_timer = 0; }
         }
 
+        let i = frame_idx;
+        // a jump asked for in hitstun: the hitstun left at the press (Melee jumps as it ends when that was little)
+        let mut damage_jump = 0.0f32;
+        let in_hitstun = |f: &slp_parser::Frame| (75..=91).contains(&f.state_num) && f.hitstun_misc > 0.0;
         let mut input_timers = InputTimers::default();
         if frame_idx != 0 {
             let min_frame = frame_idx.saturating_sub(256) + 1;
             for i in min_frame..=frame_idx {
                 input_timers.advance(&frames[i], &frames[i-1]);
+
+                let (f, p) = (&frames[i], &frames[i-1]);
+                if !in_hitstun(f) || !in_hitstun(p) || f.state_num != p.state_num || f.hitstun_misc > p.hitstun_misc {
+                    damage_jump = 0.0;
+                }
+                let xy = translate_buttons_from_slp(f.buttons_mask) & !translate_buttons_from_slp(p.buttons_mask)
+                    & (0x08 | 0x10);
+                let tap = f.left_stick_coords.y >= 0.6625 && input_timers.timer_lstick_tilt_y < 4;
+                if in_hitstun(f) && f.hitlag_frames == 0.0 && (xy != 0 || tap) {
+                    damage_jump = f.hitstun_misc;
+                }
                 
                 // 80097ab8 - timer_a and timer_b are reset on missed tech
                 if frames[i].anim_frame == 0.0
@@ -2296,6 +2371,10 @@ pub fn construct_tm_replay_from_slp_lines(
                     input_timers.timer_b = 0xFF;
                 }
             }
+        }
+
+        if in_hitstun(frame) && damage_jump > 0.0 {
+            char_state_var[0x14..0x18].copy_from_slice(&damage_jump.to_be_bytes());
         }
 
         let mut last_lstick_x_direction = slp_parser::Direction::Left;
@@ -2438,12 +2517,14 @@ pub fn construct_tm_replay_from_slp_lines(
     let low_items = item_instances(low_port);
     let high_items = item_instances(high_port);
 
-    let low_state = state(low_starting_character, low_port_frames, high_port_frames, frame, &low_items);
-    let high_state = state(high_starting_character, high_port_frames, low_port_frames, frame, &high_items);
+    let low_state = state(low_starting_character, low_port_frames, high_port_frames, frame, &low_items,
+                          low_follower_frames, high_follower_frames);
+    let high_state = state(high_starting_character, high_port_frames, low_port_frames, frame, &high_items,
+                           high_follower_frames, low_follower_frames);
     let low_follower_state = low_follower_frames
-        .map(|f| state(low_starting_character, f, high_port_frames, frame, &low_items));
+        .map(|f| state(low_starting_character, f, high_port_frames, frame, &low_items, None, None));
     let high_follower_state = high_follower_frames
-        .map(|f| state(high_starting_character, f, low_port_frames, frame, &high_items));
+        .map(|f| state(high_starting_character, f, low_port_frames, frame, &high_items, None, None));
 
     let hmn_frames;
     let hmn_state;
