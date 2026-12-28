@@ -1970,6 +1970,13 @@ pub fn construct_tm_replay_from_slp_lines(
     let low_starting_character = game.info.starting_character_colours[low_port].unwrap();
     let high_starting_character = game.info.starting_character_colours[high_port].unwrap();
 
+    // A partner (Nana) who is dead stays so until her leader comes back: no frame is worse for it, and going back to one
+    // with her alive went as far as 49 s before the frame asked for. The savestate has her asleep, as the game does.
+    fn partner_gone(f: &slp_parser::Frame) -> bool {
+        const FIRST_REBIRTH: u16 = 12; // (0 to 10 die, 11 sleeps)
+        f.state.as_u16() < FIRST_REBIRTH
+    }
+
     let mut frames = Vec::with_capacity(4);
     frames.push(low_port_frames);
     frames.push(high_port_frames);
@@ -2047,7 +2054,7 @@ pub fn construct_tm_replay_from_slp_lines(
     }
 
     loop {
-        while frames.iter().any(|f| !good_frame(&f[frame])) {
+        while frames.iter().enumerate().any(|(i, f)| !good_frame(&f[frame]) && !(i >= 2 && partner_gone(&f[frame]))) {
             if frame == 0 { return Err(ReplayCreationError::NoGoodExportFrame); }
             frame -= 1;
             duration += 1;
@@ -2517,14 +2524,21 @@ pub fn construct_tm_replay_from_slp_lines(
     let low_items = item_instances(low_port);
     let high_items = item_instances(high_port);
 
+    let asleep = |mut st: CharacterState, f: &slp_parser::Frame| {
+        if partner_gone(f) {
+            st.state = slp_parser::ActionState::Standard(slp_parser::StandardActionState::Sleep);
+            st.state_frame = 0.0;
+        }
+        st
+    };
     let low_state = state(low_starting_character, low_port_frames, high_port_frames, frame, &low_items,
                           low_follower_frames, high_follower_frames);
     let high_state = state(high_starting_character, high_port_frames, low_port_frames, frame, &high_items,
                            high_follower_frames, low_follower_frames);
     let low_follower_state = low_follower_frames
-        .map(|f| state(low_starting_character, f, high_port_frames, frame, &low_items, None, None));
+        .map(|f| asleep(state(low_starting_character, f, high_port_frames, frame, &low_items, None, None), &f[frame]));
     let high_follower_state = high_follower_frames
-        .map(|f| state(high_starting_character, f, low_port_frames, frame, &high_items, None, None));
+        .map(|f| asleep(state(high_starting_character, f, low_port_frames, frame, &high_items, None, None), &f[frame]));
 
     let hmn_frames;
     let hmn_state;
