@@ -2319,7 +2319,7 @@ pub fn construct_tm_replay_from_slp_lines(
                 | slp_parser::StandardActionState::DamageFlyLw  
                 | slp_parser::StandardActionState::DamageFlyTop 
                 | slp_parser::StandardActionState::DamageFlyRoll)
-            => frames[..frame_idx].iter().rev().position(|f| f.hitlag_frames != 0.0).unwrap() as i32,
+            => frames[..frame_idx].iter().rev().position(|f| f.hitlag_frames != 0.0).map_or(-1, |n| n as i32), // (none yet: hit by a laser alone)
             _ => -1 
         };
         
